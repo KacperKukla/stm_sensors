@@ -21,35 +21,26 @@
 #include "adc.h"
 #include "can.h"
 #include "gpio.h"
-
+#include <stdio.h>
+#include <stdint.h>
+#include "can_driver.h"
+#include "can_app.h"
+#include "wheel_speed.h"
+#include "adc_driver.h"
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include <stdio.h>
+#include <stdint.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
-typedef enum
-{
-	DOOR_CLOSED = 1,
-	DOOR_OPEN = 0
-} DoorState_t;
+
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define REED_PIN                GPIO_PIN_5
-#define REED_PORT               GPIOA
 
-#define CAN_ID_DOOR             0x301
-#define CAN_ID_SUSPENSION_POT   0x201
-
-#define ADC_MAX_VALUE           4095
-#define POT_MAX_MM_X10          750
-
-#define POT_ADC_THRESHOLD       8
-
-#define DEBOUNCE_DELAY_MS       50
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -60,166 +51,19 @@ typedef enum
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
-DoorState_t debouncedDoorState = DOOR_OPEN;
-DoorState_t lastRawDoorState = DOOR_OPEN;
-uint32_t lastReedChangeTick = 0;
-uint8_t lastDoorCanValue = 0xFF;
-
-uint16_t lastPotRaw = 0xFFFF;
-uint32_t lastPotTxTick = 0;
+ADC_ChannelsConfigTypeDefs cadc1;
+ADC_ChannelsConfigTypeDefs cadc2;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 /* USER CODE BEGIN PFP */
-DoorState_t Door_ReadRawState(void);
-uint8_t Door_GetCanValue(DoorState_t state);
 
-void CAN_Filter_Config(void);
-uint8_t CAN_SendDoorState(uint8_t doorCanValue);
-uint8_t CAN_SendPotentiometer(uint16_t adcRaw, uint16_t posMm_x10);
-
-uint16_t ADC2_ReadRaw(void);
-uint16_t PotRawToMm_x10(uint16_t adcRaw);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-DoorState_t Door_ReadRawState(void)
-{
-  GPIO_PinState reedRaw = HAL_GPIO_ReadPin(REED_PORT, REED_PIN);
-  if (reedRaw == GPIO_PIN_RESET)
-    {
-      return DOOR_CLOSED;
-    }
-    else
-    {
-      return DOOR_OPEN;
-    }
-}
 
-uint8_t Door_GetCanValue(DoorState_t state)
-{
-  if (state == DOOR_CLOSED)
-  {
-    return 1;
-  }
-  else
-  {
-    return 0;
-  }
-}
-
-void CAN_Filter_Config(void)
-{
-  CAN_FilterTypeDef canFilter;
-
-  canFilter.FilterBank = 0;
-  canFilter.FilterMode = CAN_FILTERMODE_IDMASK;
-  canFilter.FilterScale = CAN_FILTERSCALE_32BIT;
-  canFilter.FilterIdHigh = 0x0000;
-  canFilter.FilterIdLow = 0x0000;
-  canFilter.FilterMaskIdHigh = 0x0000;
-  canFilter.FilterMaskIdLow = 0x0000;
-  canFilter.FilterFIFOAssignment = CAN_FILTER_FIFO0;
-  canFilter.FilterActivation = ENABLE;
-
-#if defined(CAN_FILTER_BANK_CAN2_START)
-  canFilter.SlaveStartFilterBank = 14;
-#endif
-
-  if (HAL_CAN_ConfigFilter(&hcan, &canFilter) != HAL_OK)
-  {
-    Error_Handler();
-  }
-}
-
-uint8_t CAN_SendDoorState(uint8_t doorCanValue)
-{
-  CAN_TxHeaderTypeDef txHeader;
-  uint32_t txMailbox;
-  uint8_t txData[8] = {0};
-
-  txHeader.StdId = CAN_ID_DOOR;
-  txHeader.ExtId = 0x00;
-  txHeader.IDE = CAN_ID_STD;
-  txHeader.RTR = CAN_RTR_DATA;
-  txHeader.DLC = 1;
-  txHeader.TransmitGlobalTime = DISABLE;
-
-  txData[0] = doorCanValue;
-
-  if (HAL_CAN_AddTxMessage(&hcan, &txHeader, txData, &txMailbox) != HAL_OK)
-  {
-    return 0;
-  }
-
-  return 1;
-}
-
-uint8_t CAN_SendPotentiometer(uint16_t adcRaw, uint16_t posMm_x10)
-{
-  CAN_TxHeaderTypeDef txHeader;
-  uint32_t txMailbox;
-  uint8_t txData[8] = {0};
-
-  txHeader.StdId = CAN_ID_SUSPENSION_POT;
-  txHeader.ExtId = 0x00;
-  txHeader.IDE = CAN_ID_STD;
-  txHeader.RTR = CAN_RTR_DATA;
-  txHeader.DLC = 4;
-  txHeader.TransmitGlobalTime = DISABLE;
-
-  txData[0] = (uint8_t)(adcRaw & 0xFF);
-  txData[1] = (uint8_t)((adcRaw >> 8) & 0xFF);
-
-  txData[2] = (uint8_t)(posMm_x10 & 0xFF);
-  txData[3] = (uint8_t)((posMm_x10 >> 8) & 0xFF);
-
-  if (HAL_CAN_AddTxMessage(&hcan, &txHeader, txData, &txMailbox) != HAL_OK)
-  {
-    return 0;
-  }
-
-  return 1;
-}
-
-uint16_t ADC2_ReadRaw(void)
-{
-  uint32_t adcValue = 0;
-
-  if (HAL_ADC_Start(&hadc2) != HAL_OK)
-  {
-    return 0;
-  }
-
-  if (HAL_ADC_PollForConversion(&hadc2, 10) != HAL_OK)
-  {
-    HAL_ADC_Stop(&hadc2);
-    return 0;
-  }
-
-  adcValue = HAL_ADC_GetValue(&hadc2);
-
-  if (HAL_ADC_Stop(&hadc2) != HAL_OK)
-  {
-    return 0;
-  }
-
-  return (uint16_t)adcValue;
-}
-
-uint16_t PotRawToMm_x10(uint16_t adcRaw)
-{
-  uint32_t posMm_x10 = ((uint32_t)adcRaw * POT_MAX_MM_X10) / ADC_MAX_VALUE;
-
-  if (posMm_x10 > POT_MAX_MM_X10)
-  {
-    posMm_x10 = POT_MAX_MM_X10;
-  }
-
-  return (uint16_t)posMm_x10;
-}
 /* USER CODE END 0 */
 
 /**
@@ -230,10 +74,7 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
-	uint16_t potRaw;
-	uint16_t potPosMm_x10;
-	uint8_t currentDoorCanValue;
-	DoorState_t currentRawState;
+
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/
@@ -256,28 +97,25 @@ int main(void)
   MX_GPIO_Init();
   MX_CAN_Init();
   MX_ADC2_Init();
+  MX_ADC1_Init();
   /* USER CODE BEGIN 2 */
-  CAN_Filter_Config();
+//  CAN_init(&hcan);
+//  WheelSpeedSensor_Init();
+//  CAN_APP_Init();
+//  ADC_Init(&hadc1, &cadc1);
+//  ADC_Init(&hadc2, &cadc2);
+  /* USER CODE BEGIN 2 */
+  CAN_init(&hcan);
 
-  #if defined(STM32F3)
-    if (HAL_ADCEx_Calibration_Start(&hadc2, ADC_SINGLE_ENDED) != HAL_OK)
-    {
-      Error_Handler();
-    }
-  #endif
 
-    if (HAL_CAN_Start(&hcan) != HAL_OK)
-    {
-      Error_Handler();
-    }
+  ADC_Init(&hadc1, &cadc1);
+  ADC_Init(&hadc2, &cadc2);
 
-    lastDoorCanValue = 0xFF;
-    lastPotRaw = 0xFFFF;
-    lastPotTxTick = HAL_GetTick();
 
-    lastRawDoorState = Door_ReadRawState();
-    debouncedDoorState = lastRawDoorState;
-    lastReedChangeTick = HAL_GetTick();
+  WheelSpeedSensor_Init();
+  CAN_APP_Init();
+  SuspensionPos_Init();
+  ReedSens_Init();
 
   /* USER CODE END 2 */
 
@@ -285,48 +123,11 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-	  currentRawState = Door_ReadRawState();
-	  if (currentRawState != lastRawDoorState)
-	      {
-	        lastReedChangeTick = HAL_GetTick();
-	        lastRawDoorState = currentRawState;
-	      }
-
-	  if ((HAL_GetTick() - lastReedChangeTick) >= DEBOUNCE_DELAY_MS)
-	  	  {
-	        debouncedDoorState = currentRawState;
-	      }
-
-	  currentDoorCanValue = Door_GetCanValue(debouncedDoorState);
-
-	  if (currentDoorCanValue != lastDoorCanValue)
-	      {
-	        if (CAN_SendDoorState(currentDoorCanValue))
-	        {
-	          lastDoorCanValue = currentDoorCanValue;
-	        }
-	      }
-
-	  potRaw = ADC2_ReadRaw();
-
-	  if (((lastPotRaw == 0xFFFF) ||
-	          ((potRaw > lastPotRaw) && ((potRaw - lastPotRaw) >= POT_ADC_THRESHOLD)) ||
-	          ((potRaw < lastPotRaw) && ((lastPotRaw - potRaw) >= POT_ADC_THRESHOLD))) ||
-	          ((HAL_GetTick() - lastPotTxTick) >= 100))
-	      {
-	        // Przeliczamy pozycję TYLKO wtedy, gdy musimy ją wysłać - oszczędność czasu procesora
-	        potPosMm_x10 = PotRawToMm_x10(potRaw);
-
-	        if (CAN_SendPotentiometer(potRaw, potPosMm_x10))
-	        {
-	          lastPotRaw = potRaw;
-	          lastPotTxTick = HAL_GetTick();
-	        }
-	      }
-
-	  HAL_Delay(10);
     /* USER CODE END WHILE */
-
+	 WheelSpeedSensor_Update(&hadc1, &cadc1);
+	 CAN_APP_Task();
+	 SuspensionPos_Update(&hadc1, &cadc1);
+	 ReedSens_Update();
     /* USER CODE BEGIN 3 */
   }
   /* USER CODE END 3 */
